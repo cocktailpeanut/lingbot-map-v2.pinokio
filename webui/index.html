@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>LingBot-Map 2.0</title>
+<style>
+:root { color-scheme: dark; font: 15px/1.45 "Helvetica Neue", system-ui, sans-serif; color:#eeeeeb; background:#172027 }
+* { box-sizing:border-box }
+body { margin:0; height:100dvh; display:flex; flex-direction:column }
+header { padding:14px 20px; background:#172027; border-bottom:1px solid #3c494d; display:flex; align-items:center; gap:20px; flex-wrap:wrap }
+h1 { font-size:19px; letter-spacing:-.035em; line-height:1.1; margin:0 }
+h1 small { font-size:.65em; color:#9caeb4; font-weight:500 }
+.actions { margin-left:auto; display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+label { font-size:14px; color:#c4cfd3 }
+button,select,input { font:inherit; border-radius:6px; border:1px solid #566368; background:#243039; color:inherit; padding:7px 11px }
+button,select { cursor:pointer }
+button:hover,select:hover { border-color:#a2b4b9 }
+select { max-width:min(36vw,340px) }
+.primary { background:#a5e6c1; color:#132e24; border-color:#a5e6c1; font-weight:650 }
+:focus-visible { outline:3px solid #83cdfd; outline-offset:3px }
+:disabled { opacity:.55; cursor:wait }
+#status { margin:0; padding:6px 20px; font-size:13px; background:#202c33; color:#cddee0; overflow-wrap:anywhere }
+#status.bad { color:#ffc6b5 }
+main { flex:1; min-height:0; background:#1a2024; display:grid; place-items:stretch }
+iframe { width:100%; height:100%; border:0 }
+dialog { width:min(440px,92vw); border:1px solid #566368; border-radius:10px; background:#1c282f; color:#eeefed; padding:22px }
+dialog::backdrop { background:#080d11aa }
+h2 { margin:0 0 12px; font-size:20px }
+dialog p { color:#becacf }
+dialog label { display:block; margin-bottom:4px }
+dialog input { width:100% }
+dialog footer { margin-top:18px; display:flex; gap:8px; justify-content:flex-end }
+@media(max-width:760px) { header { gap:10px; padding:10px 12px } .actions { margin:0; width:100% } select { flex:1; max-width:100% } #status { padding:5px 12px } }
+@media(max-width:475px) { .actions label { display:none } .actions { gap:5px } button,select { font-size:13px; padding:7px } select { max-width:40vw; min-width:75px } }
+</style>
+</head>
+<body>
+<header>
+  <h1>LingBot-Map <small>2.0</small></h1>
+  <div class="actions">
+    <label for="scene">Scene</label>
+    <select id="scene" aria-label="Scene"></select>
+    <button id="import" type="button">Open saved scene</button>
+    <button id="add" type="button" class="primary" disabled>Add photos or video</button>
+    <input id="media" type="file" accept=".jpg,.jpeg,.png,.mp4,.mov,.m4v,.avi,.mkv,.webm" multiple hidden>
+  </div>
+</header>
+<p id="status" role="status" aria-live="polite">Opening the scene…</p>
+<main><iframe id="viewer" title="Interactive 3D scene" allow="fullscreen"></iframe></main>
+<dialog id="dialog">
+  <form id="folderForm">
+    <h2>Open saved scene</h2>
+    <p>Enter the folder on this computer containing the LingBot run’s <code>manifest.json</code>. Its original photos must still be available.</p>
+    <label for="path">Prediction folder</label>
+    <input id="path" type="text" required autocomplete="off" spellcheck="false">
+    <footer><button type="button" id="cancel">Cancel</button><button class="primary">Open scene</button></footer>
+  </form>
+</dialog>
+<script>
+const get = id => document.getElementById(id)
+const scene = get("scene"), add = get("add"), media = get("media"), statusLine = get("status")
+let current, watched, canReconstruct, busy = false
+const hint = "Drop 8 or more overlapping JPG/PNG photos, or one video, to create a scene."
+function status(message, bad=false) {
+  statusLine.textContent=message
+  statusLine.classList.toggle("bad", bad)
+}
+async function api(path, options={}) {
+  const r = await fetch(path, {cache:"no-store", ...options, headers:{"X-Lingbot-Request":"1", ...options.headers}})
+  if (!r.ok) {
+    const text=await r.text()
+    let error
+    try { error=JSON.parse(text).error } catch {}
+    throw new Error(error || text || r.statusText)
+  }
+  return r.json()
+}
+async function list() {
+  const state=await api("/api/state")
+  scene.replaceChildren(...state.scenes.map(entry => new Option(entry.label, entry.id)))
+  if (current) scene.value=current
+  canReconstruct=state.canReconstruct
+  add.hidden=!canReconstruct
+  return state
+}
+async function openScene(id) {
+  scene.disabled=true
+  status("Opening the scene…")
+  try {
+    await api("/api/view/"+encodeURIComponent(id), {method:"POST"})
+    current=id
+    scene.value=id
+    get("viewer").src="/viewer/"+encodeURIComponent(id)
+    status(canReconstruct ? hint : "Choose a scene or open a saved prediction folder.")
+  } catch (error) {
+    if (current) scene.value=current
+    throw error
+  } finally { scene.disabled=false }
+}
+async function follow(id) {
+  watched=id
+  add.disabled=true
+  try {
+    while (watched===id) {
+      const {job}=await api("/api/state")
+      if (job.id!==id) break
+      status(job.message,job.status==="failed")
+      if (job.status==="failed") break
+      if (job.status==="complete") {
+        await list()
+        await openScene(id)
+        status(job.message+" "+hint)
+        break
+      }
+      await new Promise(resolve=>setTimeout(resolve,1000))
+    }
+  } catch (error) { status(error.message,true) }
+  finally { watched=null; add.disabled=!canReconstruct }
+}
+scene.onchange=()=>openScene(scene.value).catch(error=>status(error.message,true))
+get("import").onclick=()=>get("dialog").showModal()
+get("cancel").onclick=()=>get("dialog").close()
+get("folderForm").onsubmit=async event=>{
+  event.preventDefault()
+  const path=get("path").value.trim()
+  if (!path || busy) return
+  busy=true
+  get("dialog").close()
+  status("Opening the saved scene…")
+  try {
+    const {id}=await api("/api/import",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({path})})
+    await list()
+    await openScene(id)
+  } catch (error) { status(error.message,true) }
+  finally { busy=false }
+}
+add.onclick=()=>media.click()
+async function uploadFiles(files) {
+  if (!files.length || add.disabled || !canReconstruct) return
+  const data=new FormData()
+  for (const file of files) data.append("media",file)
+  add.disabled=true
+  status("Uploading media…")
+  try {
+    const {id}=await api("/api/upload",{method:"POST",body:data})
+    await follow(id)
+  } catch (error) { status(error.message,true); add.disabled=!canReconstruct }
+}
+media.onchange=()=>{
+  const files=Array.from(media.files)
+  media.value=""
+  uploadFiles(files)
+}
+function enableDrop(doc) {
+  doc.addEventListener("dragover", event=>{
+    if (event.dataTransfer.types.includes("Files")) event.preventDefault()
+  })
+  doc.addEventListener("drop", event=>{
+    if (!event.dataTransfer.types.includes("Files")) return
+    event.preventDefault()
+    uploadFiles(event.dataTransfer.files)
+  })
+}
+enableDrop(document)
+get("viewer").addEventListener("load",()=>enableDrop(get("viewer").contentDocument))
+async function init() {
+  const state=await list()
+  await openScene(state.initial)
+  add.disabled=!canReconstruct
+  if (state.job.status==="running") await follow(state.job.id)
+  else if (state.job.status==="failed") status(state.job.message,true)
+}
+init().catch(error=>{ add.disabled=!canReconstruct; status(error.message,true) })
+</script>
+</body>
+</html>
